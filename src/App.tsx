@@ -30,7 +30,7 @@ const NavigationRail: React.FC<{ activeTab: string; setActiveTab: (tab: string) 
   activeTab,
   setActiveTab
 }) => {
-  const { logoutMock, user, credits } = useFlexor();
+  const { logout, user, credits } = useFlexor();
 
   const MENU_ITEMS = [
     { id: "workspace", label: "Workspace Dashboard", icon: Video },
@@ -112,7 +112,7 @@ const NavigationRail: React.FC<{ activeTab: string; setActiveTab: (tab: string) 
           </div>
 
           <button
-            onClick={logoutMock}
+            onClick={logout}
             className="w-full py-2 px-3 rounded-xl text-[11px] font-semibold text-slate-500 hover:text-red-400 hover:bg-red-500/5 transition-all flex items-center gap-2"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -125,15 +125,15 @@ const NavigationRail: React.FC<{ activeTab: string; setActiveTab: (tab: string) 
 };
 
 const PlatformContent: React.FC = () => {
-  const { isAuthenticated, loginMock } = useFlexor();
+  const { isAuthenticated, login, register } = useFlexor();
   const [activeTab, setActiveTab] = useState<string>("workspace");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const [authEmail, setAuthEmail] = useState("");
 
-  const handleLogin = (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!authEmail.trim()) return;
-    loginMock(authEmail);
+    await login(authEmail, "password");
   };
 
   // If logged out, render standard PocketBase Auth login emulator screen
