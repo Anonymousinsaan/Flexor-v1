@@ -1,0 +1,19 @@
+{
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "framework": null,
+  "rewrites": [
+    {
+      "source": "/api/generate-script",
+      "destination": "https://flexor-omniroute.fly.dev/api/generate-script"
+    },
+    {
+      "source": "/api/fetch-stock-asset",
+      "destination": "https://flexor-backend.onrender.com/api/fetch-stock-asset"
+    },
+    {
+      "source": "/api/health",
+      "destination": "https://flexor-backend.onrender.com/api/health"
+    }
+  ]
+}
