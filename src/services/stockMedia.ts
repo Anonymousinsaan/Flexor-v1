@@ -32,8 +32,8 @@ export async function fetchStockAsset(query: string): Promise<StockAssetResult> 
 }
 
 export async function commitAssetToGitLabLFS(assetUrl: string, title: string): Promise<{ commitHash: string; url: string }> {
-  const GITLAB_TOKEN = import.meta.env.VITE_GITLAB_TOKEN;
-  const GITLAB_LFS_URL = import.meta.env.VITE_GITLAB_LFS_URL || 'https://gitlab.com/flexor-creatives/lfs-cdn';
+  const GITLAB_TOKEN = process.env.GITLAB_TOKEN;
+  const GITLAB_LFS_URL = process.env.GITLAB_LFS_URL || 'https://gitlab.com/flexor-creatives/lfs-cdn';
 
   if (!GITLAB_TOKEN) {
     console.warn('[GitLab LFS] No token configured, simulating commit');

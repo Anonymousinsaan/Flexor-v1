@@ -1,7 +1,7 @@
 import axios from 'axios';
 
-const OMNIROUTE_URL = import.meta.env.VITE_OMNIROUTE_URL || 'https://omni-route-api.vercel.app';
-const OMNIROUTE_API_KEY = import.meta.env.VITE_OMNIROUTE_API_KEY || 'omni_free_tier_2026';
+const OMNIROUTE_URL = process.env.OMNIROUTE_URL || 'https://omni-route-api.vercel.app';
+const OMNIROUTE_API_KEY = process.env.OMNIROUTE_API_KEY || 'omni_free_tier_2026';
 
 interface OmniRouteMessage {
   role: 'system' | 'user' | 'assistant';
@@ -68,7 +68,7 @@ Number of clips to generate: ${clipCount}`;
 }
 
 export async function fetchStockAssetFromPixabay(query: string): Promise<{ url: string; provider: string }> {
-  const PIXABAY_API_KEY = import.meta.env.VITE_PIXABAY_API_KEY;
+  const PIXABAY_API_KEY = process.env.PIXABAY_API_KEY;
   if (!PIXABAY_API_KEY) {
     throw new Error('Pixabay API key not configured');
   }
@@ -101,7 +101,7 @@ export async function fetchStockAssetFromPixabay(query: string): Promise<{ url: 
 }
 
 export async function fetchStockAssetFromPexels(query: string): Promise<{ url: string; provider: string }> {
-  const PEXELS_API_KEY = import.meta.env.VITE_PEXELS_API_KEY;
+  const PEXELS_API_KEY = process.env.PEXELS_API_KEY;
   if (!PEXELS_API_KEY) {
     throw new Error('Pexels API key not configured');
   }

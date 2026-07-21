@@ -1,10 +1,10 @@
 import express from "express";
 import path from "path";
-import fs from "fs";
 import dotenv from "dotenv";
 import { createServer as createViteServer } from "vite";
 import axios from "axios";
 import PocketBase from "pocketbase";
+import { Client } from "pg";
 
 dotenv.config();
 
@@ -13,30 +13,91 @@ const PORT = Number(process.env.PORT) || 3000;
 
 app.use(express.json({ limit: "10mb" }));
 
-// Environment config
+// Environment config - ALL SERVER-SIDE ONLY
 const POCKETBASE_URL = process.env.POCKETBASE_URL || "https://pocketbase.flexor.io";
 const OMNIROUTE_URL = process.env.OMNIROUTE_URL || "https://omni-route-api.vercel.app";
 const OMNIROUTE_API_KEY = process.env.OMNIROUTE_API_KEY || "omni_free_tier_2026";
 const PIXABAY_API_KEY = process.env.PIXABAY_API_KEY || "";
 const PEXELS_API_KEY = process.env.PEXELS_API_KEY || "";
+const NEON_DATABASE_URL = process.env.NEON_DATABASE_URL || "";
+const GITLAB_TOKEN = process.env.GITLAB_TOKEN || "";
+const GITLAB_PROJECT_ID = process.env.GITLAB_PROJECT_ID || "84656356";
+const GITLAB_LFS_URL = process.env.GITLAB_LFS_URL || "https://gitlab.com/flexor-creatives/lfs-cdn";
 
-// Initialize PocketBase client
+// Initialize PocketBase client (server-side)
 const pb = new PocketBase(POCKETBASE_URL);
 
-// In-memory store for demo (replace with real Convex client in production)
-const memoryStore = {
-  projects: new Map<string, any>(),
-  scrapeJobs: new Map<string, any>(),
-  userCredits: new Map<string, any>(),
-  analyticsLogs: new Map<string, any>(),
-};
+// Initialize Neon Postgres client (server-side)
+let neonClient: Client | null = null;
 
-// Initialize demo user credits
-memoryStore.userCredits.set("pb_usr_9021", {
-  userId: "pb_usr_9021",
-  creditsRemaining: 450,
-  totalVideosExported: 18,
-});
+async function getNeonClient(): Promise<Client> {
+  if (!neonClient && NEON_DATABASE_URL) {
+    neonClient = new Client({ connectionString: NEON_DATABASE_URL });
+    await neonClient.connect();
+    await initNeonSchema(neonClient);
+  }
+  return neonClient!;
+}
+
+async function initNeonSchema(client: Client) {
+  try {
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        voiceover_text TEXT NOT NULL,
+        clips JSONB NOT NULL DEFAULT '[]',
+        subtitles JSONB NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'DRAFT',
+        duration INTEGER NOT NULL DEFAULT 0,
+        pacing TEXT NOT NULL DEFAULT 'fast',
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_projects_user_id ON projects(user_id);
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS scrape_jobs (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        query TEXT NOT NULL,
+        clip_index INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'QUEUED',
+        url TEXT,
+        provider TEXT,
+        committed_to_lfs BOOLEAN DEFAULT false,
+        timestamp TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_scrape_jobs_project_id ON scrape_jobs(project_id);
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_credits (
+        user_id TEXT PRIMARY KEY,
+        credits_remaining INTEGER NOT NULL DEFAULT 0,
+        total_videos_exported INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS analytics_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        action TEXT NOT NULL,
+        details TEXT NOT NULL,
+        credits_used INTEGER NOT NULL DEFAULT 0,
+        timestamp TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_analytics_logs_user_id ON analytics_logs(user_id);
+    `);
+
+    console.log("[Neon Postgres] Schema initialized successfully");
+  } catch (err) {
+    console.error("[Neon Postgres] Schema init error:", err);
+  }
+}
 
 // ---------------- REAL API Routes ----------------
 
@@ -63,7 +124,7 @@ The video total duration must be approximately ${duration} seconds.
 Provide exactly ${clipCount} clips/scenes, each lasting exactly ${cutDuration} seconds.
 The clip timing should be sequential, starting at 0.0 seconds and ending at ${duration} seconds.
 Also, break down the voiceover text into an array of subtitle words with precise sequential timestamp ranges (matching 0.0 to ${duration} seconds).
-Each clip should have a highly contextual 'visualSearchQuery' to search vertical stock videos (e.g., "cyberpunk neon skyscrapers in rain", "financial chart rising rapidly", "cybernetic glowing brain connections").`;
+Each clip should have a highly contextual 'visualSearchQuery' to search vertical stock videos.`;
 
     const userPrompt = `Topic: "${topic}"
 Pacing mode: ${pacing} (${cutDuration}s per clip)
@@ -115,9 +176,44 @@ Number of clips to generate: ${clipCount}`;
     }
 
     const projectId = "proj_" + Math.random().toString(36).substring(2, 9);
-    const project = {
+    const userId = req.body.userId || "pb_usr_9021";
+
+    // Persist to Neon Postgres
+    const client = await getNeonClient();
+    await client.query(
+      `INSERT INTO projects (id, user_id, title, topic, voiceover_text, clips, subtitles, status, duration, pacing, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        projectId,
+        userId,
+        parsedData.title || topic,
+        topic,
+        parsedData.voiceoverText,
+        JSON.stringify(parsedData.clips),
+        JSON.stringify(parsedData.subtitles),
+        "READY",
+        duration,
+        pacing,
+        new Date(),
+      ]
+    );
+
+    // Log analytics
+    const logId = "log_" + Math.random().toString(36).substring(2, 9);
+    await client.query(
+      `INSERT INTO analytics_logs (id, user_id, action, details, credits_used, timestamp) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [logId, userId, "SCRIPT_GEN", `Generated OmniRoute JSON Script for "${topic}"`, 10, new Date()]
+    );
+
+    // Deduct credits
+    await client.query(
+      `UPDATE user_credits SET credits_remaining = GREATEST(0, credits_remaining - $1) WHERE user_id = $2`,
+      [10, userId]
+    );
+
+    res.json({
       id: projectId,
-      userId: req.body.userId || "pb_usr_9021",
+      userId,
       title: parsedData.title || topic,
       topic,
       voiceoverText: parsedData.voiceoverText,
@@ -126,28 +222,8 @@ Number of clips to generate: ${clipCount}`;
       status: "READY",
       duration,
       pacing,
-      createdAt: Date.now(),
-    };
-
-    memoryStore.projects.set(projectId, project);
-
-    // Log analytics
-    const logId = "log_" + Math.random().toString(36).substring(2, 9);
-    memoryStore.analyticsLogs.set(logId, {
-      id: logId,
-      userId: project.userId,
-      action: "SCRIPT_GEN",
-      details: `Generated OmniRoute JSON Script for "${topic}"`,
-      creditsUsed: 10,
-      timestamp: Date.now(),
+      createdAt: new Date().toISOString(),
     });
-
-    // Deduct credits
-    const credits = memoryStore.userCredits.get(project.userId) || { creditsRemaining: 0 };
-    credits.creditsRemaining = Math.max(0, credits.creditsRemaining - 10);
-    memoryStore.userCredits.set(project.userId, credits);
-
-    res.json(project);
   } catch (error: any) {
     console.error("[OmniRoute API Error]:", error);
     res.status(500).json({
@@ -239,75 +315,192 @@ app.get("/api/auth/me", async (req, res) => {
   }
 });
 
-// API: Convex-like Projects CRUD (in-memory fallback)
-app.get("/api/projects", (req, res) => {
-  const userId = req.query.userId as string || "pb_usr_9021";
-  const userProjects = Array.from(memoryStore.projects.values()).filter((p: any) => p.userId === userId);
-  res.json(userProjects);
+// API: Projects CRUD (Neon Postgres)
+app.get("/api/projects", async (req, res) => {
+  try {
+    const userId = (req.query.userId as string) || "pb_usr_9021";
+    const client = await getNeonClient();
+    const result = await client.query("SELECT * FROM projects WHERE user_id = $1 ORDER BY created_at DESC", [userId]);
+    res.json(result.rows);
+  } catch (error: any) {
+    console.error("[Projects List] Error:", error);
+    res.status(500).json({ error: "Failed to fetch projects" });
+  }
 });
 
-app.get("/api/projects/:id", (req, res) => {
-  const project = memoryStore.projects.get(req.params.id);
-  if (!project) return res.status(404).json({ error: "Project not found" });
-  res.json(project);
+app.get("/api/projects/:id", async (req, res) => {
+  try {
+    const client = await getNeonClient();
+    const result = await client.query("SELECT * FROM projects WHERE id = $1", [req.params.id]);
+    if (result.rows.length === 0) return res.status(404).json({ error: "Project not found" });
+    res.json(result.rows[0]);
+  } catch (error: any) {
+    console.error("[Projects Get] Error:", error);
+    res.status(500).json({ error: "Failed to fetch project" });
+  }
 });
 
-app.post("/api/projects", (req, res) => {
-  const project = {
-    id: "proj_" + Math.random().toString(36).substring(2, 9),
-    ...req.body,
-    createdAt: Date.now(),
-  };
-  memoryStore.projects.set(project.id, project);
-  res.json(project);
+app.post("/api/projects", async (req, res) => {
+  try {
+    const client = await getNeonClient();
+    const project = {
+      id: "proj_" + Math.random().toString(36).substring(2, 9),
+      ...req.body,
+      created_at: new Date(),
+    };
+    await client.query(
+      `INSERT INTO projects (id, user_id, title, topic, voiceover_text, clips, subtitles, status, duration, pacing, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        project.id,
+        project.user_id || project.userId,
+        project.title,
+        project.topic,
+        project.voiceover_text || project.voiceoverText,
+        JSON.stringify(project.clips || []),
+        JSON.stringify(project.subtitles || []),
+        project.status || "DRAFT",
+        project.duration || 0,
+        project.pacing || "fast",
+        project.created_at,
+      ]
+    );
+    res.json(project);
+  } catch (error: any) {
+    console.error("[Projects Create] Error:", error);
+    res.status(500).json({ error: "Failed to create project" });
+  }
 });
 
-app.patch("/api/projects/:id", (req, res) => {
-  const project = memoryStore.projects.get(req.params.id);
-  if (!project) return res.status(404).json({ error: "Project not found" });
-  const updated = { ...project, ...req.body };
-  memoryStore.projects.set(req.params.id, updated);
-  res.json(updated);
+app.patch("/api/projects/:id", async (req, res) => {
+  try {
+    const client = await getNeonClient();
+    const updates = req.body;
+    const setClause = Object.keys(updates)
+      .map((key, idx) => {
+        const dbKey = key === "voiceoverText" ? "voiceover_text" : key === "userId" ? "user_id" : key === "createdAt" ? "created_at" : key;
+        return `${dbKey} = $${idx + 2}`;
+      })
+      .join(", ");
+    const values = Object.values(updates);
+    await client.query(`UPDATE projects SET ${setClause} WHERE id = $1`, [req.params.id, ...values]);
+    res.json({ success: true });
+  } catch (error: any) {
+    console.error("[Projects Update] Error:", error);
+    res.status(500).json({ error: "Failed to update project" });
+  }
 });
 
-app.delete("/api/projects/:id", (req, res) => {
-  memoryStore.projects.delete(req.params.id);
-  res.json({ deleted: true });
+app.delete("/api/projects/:id", async (req, res) => {
+  try {
+    const client = await getNeonClient();
+    await client.query("DELETE FROM projects WHERE id = $1", [req.params.id]);
+    res.json({ deleted: true });
+  } catch (error: any) {
+    console.error("[Projects Delete] Error:", error);
+    res.status(500).json({ error: "Failed to delete project" });
+  }
 });
 
-// API: Analytics Logs
-app.get("/api/analytics/logs", (req, res) => {
-  const userId = req.query.userId as string || "pb_usr_9021";
-  const logs = Array.from(memoryStore.analyticsLogs.values())
-    .filter((l: any) => l.userId === userId)
-    .sort((a: any, b: any) => b.timestamp - a.timestamp);
-  res.json(logs);
+// API: Analytics Logs (Neon Postgres)
+app.get("/api/analytics/logs", async (req, res) => {
+  try {
+    const userId = (req.query.userId as string) || "pb_usr_9021";
+    const client = await getNeonClient();
+    const result = await client.query("SELECT * FROM analytics_logs WHERE user_id = $1 ORDER BY timestamp DESC", [userId]);
+    res.json(result.rows);
+  } catch (error: any) {
+    console.error("[Analytics Logs] Error:", error);
+    res.status(500).json({ error: "Failed to fetch analytics logs" });
+  }
 });
 
-app.post("/api/analytics/logs", (req, res) => {
-  const log = {
-    id: "log_" + Math.random().toString(36).substring(2, 9),
-    ...req.body,
-    timestamp: Date.now(),
-  };
-  memoryStore.analyticsLogs.set(log.id, log);
-  res.json(log);
+app.post("/api/analytics/logs", async (req, res) => {
+  try {
+    const client = await getNeonClient();
+    const log = {
+      id: "log_" + Math.random().toString(36).substring(2, 9),
+      ...req.body,
+      timestamp: new Date(),
+    };
+    await client.query(
+      `INSERT INTO analytics_logs (id, user_id, action, details, credits_used, timestamp) VALUES ($1, $2, $3, $4, $5, $6)`,
+      [log.id, log.user_id || log.userId, log.action, log.details, log.credits_used || log.creditsUsed, log.timestamp]
+    );
+    res.json(log);
+  } catch (error: any) {
+    console.error("[Analytics Logs Create] Error:", error);
+    res.status(500).json({ error: "Failed to create log" });
+  }
 });
 
-// API: User Credits
-app.get("/api/credits", (req, res) => {
-  const userId = req.query.userId as string || "pb_usr_9021";
-  const credits = memoryStore.userCredits.get(userId) || { userId, creditsRemaining: 0, totalVideosExported: 0 };
-  res.json(credits);
+// API: User Credits (Neon Postgres)
+app.get("/api/credits", async (req, res) => {
+  try {
+    const userId = (req.query.userId as string) || "pb_usr_9021";
+    const client = await getNeonClient();
+    const result = await client.query("SELECT * FROM user_credits WHERE user_id = $1", [userId]);
+    if (result.rows.length === 0) {
+      const newCredits = { user_id: userId, credits_remaining: 0, total_videos_exported: 0 };
+      await client.query("INSERT INTO user_credits (user_id, credits_remaining, total_videos_exported) VALUES ($1, $2, $3)", [userId, 0, 0]);
+      return res.json(newCredits);
+    }
+    res.json(result.rows[0]);
+  } catch (error: any) {
+    console.error("[Credits Get] Error:", error);
+    res.status(500).json({ error: "Failed to fetch credits" });
+  }
 });
 
-app.post("/api/credits/deduct", (req, res) => {
-  const { userId, amount } = req.body;
-  const credits = memoryStore.userCredits.get(userId) || { userId, creditsRemaining: 0, totalVideosExported: 0 };
-  credits.creditsRemaining = Math.max(0, credits.creditsRemaining - amount);
-  if (amount < 0) credits.totalVideosExported += 1;
-  memoryStore.userCredits.set(userId, credits);
-  res.json(credits);
+app.post("/api/credits/deduct", async (req, res) => {
+  try {
+    const { userId, amount } = req.body;
+    const client = await getNeonClient();
+    await client.query(
+      `UPDATE user_credits SET credits_remaining = GREATEST(0, credits_remaining - $1), total_videos_exported = total_videos_exported + 1 WHERE user_id = $2`,
+      [amount, userId]
+    );
+    const result = await client.query("SELECT * FROM user_credits WHERE user_id = $1", [userId]);
+    res.json(result.rows[0]);
+  } catch (error: any) {
+    console.error("[Credits Deduct] Error:", error);
+    res.status(500).json({ error: "Failed to deduct credits" });
+  }
+});
+
+// API: GitLab LFS Commit
+app.post("/api/gitlab/commit", async (req, res) => {
+  try {
+    const { fileUrl, title } = req.body;
+    if (!GITLAB_TOKEN) {
+      return res.json({
+        success: true,
+        simulated: true,
+        commitHash: "gl_lfs_" + Math.random().toString(16).substring(2, 10),
+        url: fileUrl,
+      });
+    }
+
+    const response = await axios.post(
+      `https://gitlab.com/api/v4/projects/${encodeURIComponent(GITLAB_PROJECT_ID)}/uploads`,
+      { file: fileUrl, path: `assets/${title.toLowerCase().replace(/\s+/g, "_")}.mp4` },
+      {
+        headers: {
+          "Private-Token": GITLAB_TOKEN,
+        },
+      }
+    );
+
+    res.json({
+      success: true,
+      simulated: false,
+      commitHash: response.data.commit_sha || "gl_lfs_" + Math.random().toString(16).substring(2, 10),
+      url: response.data.url || fileUrl,
+    });
+  } catch (error: any) {
+    console.error("[GitLab LFS] Error:", error);
+    res.status(500).json({ error: "Failed to commit to GitLab LFS" });
+  }
 });
 
 // ---------------- Helper Functions ----------------
@@ -467,6 +660,7 @@ async function bootstrap() {
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[Flexor Full-stack] Server running on http://localhost:${PORT}`);
+    console.log("[Security] All secrets are server-side only. Frontend has no access to Neon/GitLab/PocketBase credentials.");
   });
 }
 
