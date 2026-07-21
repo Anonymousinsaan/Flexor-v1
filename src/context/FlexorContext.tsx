@@ -88,12 +88,26 @@ export const FlexorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     initAuth();
   }, []);
 
+  const safeJsonParse = async (response: Response) => {
+    const contentType = response.headers.get("content-type") || "";
+    if (!contentType.includes("application/json") && !contentType.includes("application/json;")) {
+      const text = await response.text();
+      const snippet = text.substring(0, 100);
+      throw new Error(
+        `Backend API server is not running or unreachable. ` +
+        `Expected JSON but got HTML (starts with: "${snippet.trim()}"). ` +
+        `Make sure the Express dev server is started with "bun run dev".`
+      );
+    }
+    return response.json();
+  };
+
   const loadUserData = async (userId: string) => {
     try {
       const [projectsRes, creditsRes, logsRes] = await Promise.all([
-        fetch(`/api/projects?userId=${userId}`).then((r) => r.json()),
-        fetch(`/api/credits?userId=${userId}`).then((r) => r.json()),
-        fetch(`/api/analytics/logs?userId=${userId}`).then((r) => r.json()),
+        fetch(`/api/projects?userId=${userId}`).then((r) => safeJsonParse(r)),
+        fetch(`/api/credits?userId=${userId}`).then((r) => safeJsonParse(r)),
+        fetch(`/api/analytics/logs?userId=${userId}`).then((r) => safeJsonParse(r)),
       ]);
       setProjects(projectsRes || []);
       setCredits(creditsRes || { userId, creditsRemaining: 0, totalVideosExported: 0 });
@@ -139,11 +153,22 @@ export const FlexorProvider: React.FC<{ children: ReactNode }> = ({ children }) 
       });
 
       if (!response.ok) {
-        const errData = await response.json();
-        throw new Error(errData.error || "Failed to generate script");
+        const contentType = response.headers.get("content-type") || "";
+        if (contentType.includes("application/json")) {
+          const errData = await response.json();
+          throw new Error(errData.error || "Failed to generate script");
+        } else {
+          const text = await response.text();
+          const snippet = text.substring(0, 100);
+          throw new Error(
+            `Backend API server is not running or unreachable. ` +
+            `Expected JSON error but got HTML (starts with: "${snippet.trim()}"). ` +
+            `Make sure the Express dev server is started with "bun run dev".`
+          );
+        }
       }
 
-      const rawJson = await response.json();
+      const rawJson = await safeJsonParse(response);
 
       const newProj: Project = {
         id: rawJson.id,
