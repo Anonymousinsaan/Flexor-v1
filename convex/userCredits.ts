@@ -1,6 +1,5 @@
-import { mutation, query } from "../_generated/server";
-import { v } from "convex/values";
-import { ConvexError } from "../_generated/dataModel";
+import { mutation, query } from "./_generated/server.js";
+import { v, ConvexError } from "convex/values";
 
 export const get = query({
   args: { userId: v.string() },

@@ -5,6 +5,7 @@ import { createServer as createViteServer } from "vite";
 import axios from "axios";
 import PocketBase from "pocketbase";
 import { Client } from "pg";
+import { GoogleGenAI, Type } from "@google/genai";
 
 dotenv.config();
 
@@ -106,7 +107,7 @@ app.get("/api/health", (req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
-// API: Generate Script via OmniRoute Gateway
+// API: Generate Script via OmniRoute Gateway with Gemini fallback
 app.post("/api/generate-script", async (req, res) => {
   try {
     const { topic, pacing = "fast", duration = 30 } = req.body;
@@ -131,34 +132,64 @@ Pacing mode: ${pacing} (${cutDuration}s per clip)
 Target total duration: ${duration}s
 Number of clips to generate: ${clipCount}`;
 
-    console.log(`[OmniRoute API] Requesting script generation for "${topic}" (${duration}s, ${pacing} pacing)`);
+    let parsedData: any;
+    let provider = "OmniRoute";
 
-    const response = await axios.post(
-      `${OMNIROUTE_URL}/v1/chat/completions`,
-      {
-        model: "flexor-viral-script-gen",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        response_format: { type: "json_object" },
-        temperature: 0.7,
-        max_tokens: 4000,
-      },
-      {
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${OMNIROUTE_API_KEY}`,
+    // Try OmniRoute first
+    try {
+      console.log(`[OmniRoute API] Requesting script generation for "${topic}" (${duration}s, ${pacing} pacing)`);
+      const response = await axios.post(
+        `${OMNIROUTE_URL}/v1/chat/completions`,
+        {
+          model: "flexor-viral-script-gen",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+          response_format: { type: "json_object" },
+          temperature: 0.7,
+          max_tokens: 4000,
         },
+        {
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${OMNIROUTE_API_KEY}`,
+          },
+        }
+      );
+
+      const content = response.data.choices?.[0]?.message?.content;
+      if (!content) {
+        throw new Error("Empty response from OmniRoute API");
       }
-    );
+      parsedData = JSON.parse(content);
+    } catch (omniRouteError: any) {
+      console.warn(`[OmniRoute Fallback] OmniRoute failed: ${omniRouteError.message}. Falling back to Gemini...`);
+      provider = "Gemini (Fallback)";
+      
+      // Fallback to Gemini API
+      const geminiApiKey = process.env.GEMINI_API_KEY;
+      if (!geminiApiKey) {
+        throw new Error("OmniRoute unavailable and GEMINI_API_KEY not configured for fallback");
+      }
 
-    const content = response.data.choices?.[0]?.message?.content;
-    if (!content) {
-      throw new Error("Empty response from OmniRoute API");
+      const geminiClient = new GoogleGenAI({ apiKey: geminiApiKey });
+      const geminiResponse = await geminiClient.models.generateContent({
+        model: "gemini-2.0-flash",
+        contents: `${systemPrompt}\n\n${userPrompt}`,
+        config: {
+          responseMimeType: "application/json",
+          temperature: 0.7,
+          maxOutputTokens: 4000,
+        },
+      });
+
+      const content = geminiResponse.text;
+      if (!content) {
+        throw new Error("Empty response from Gemini fallback");
+      }
+      parsedData = JSON.parse(content);
     }
-
-    const parsedData = JSON.parse(content);
 
     // Hydrate clips with real stock video URLs
     for (const clip of parsedData.clips) {
@@ -202,7 +233,7 @@ Number of clips to generate: ${clipCount}`;
     const logId = "log_" + Math.random().toString(36).substring(2, 9);
     await client.query(
       `INSERT INTO analytics_logs (id, user_id, action, details, credits_used, timestamp) VALUES ($1, $2, $3, $4, $5, $6)`,
-      [logId, userId, "SCRIPT_GEN", `Generated OmniRoute JSON Script for "${topic}"`, 10, new Date()]
+      [logId, userId, "SCRIPT_GEN", `Generated script via ${provider} for "${topic}"`, 10, new Date()]
     );
 
     // Deduct credits
@@ -223,12 +254,13 @@ Number of clips to generate: ${clipCount}`;
       duration,
       pacing,
       createdAt: new Date().toISOString(),
+      provider,
     });
   } catch (error: any) {
-    console.error("[OmniRoute API Error]:", error);
+    console.error("[Script Generation Error]:", error);
     res.status(500).json({
       error: error.message || "Failed to generate AI script",
-      details: "Ensure OmniRoute gateway is accessible.",
+      details: "Ensure OmniRoute gateway or Gemini API is accessible.",
     });
   }
 });
