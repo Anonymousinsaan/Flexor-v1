@@ -1,0 +1,8 @@
+{
+  "name": "Flexor",
+  "description": "High-speed video creation suite for viral short-form content featuring fast-paced cuts, captions, stock video fetching, and dynamic audio overlays.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
